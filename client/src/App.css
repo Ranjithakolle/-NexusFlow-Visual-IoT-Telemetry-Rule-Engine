@@ -786,3 +786,49 @@ footer {
     height: 420px;
   }
 }
+
+/* =========================================
+   FIVE SENSOR RECHARTS DASHBOARD
+========================================= */
+
+.sensor-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 22px;
+}
+
+.sensor-chart-card {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.sensor-chart-card h3 {
+  margin-bottom: 18px;
+}
+
+.sensor-chart {
+  width: 100%;
+  height: 260px;
+  min-width: 0;
+}
+
+.sensor-chart-card .empty-state {
+  min-height: 180px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  .sensor-chart-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 600px) {
+  .sensor-chart {
+    height: 230px;
+  }
+}

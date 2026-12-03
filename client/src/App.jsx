@@ -1,21 +1,42 @@
 
 import { useState, useEffect, useRef } from 'react'
 import { io } from 'socket.io-client'
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+} from 'recharts'
 import './App.css'
 import RuleBuilder from './RuleBuilder'
 
 const API_URL = 'http://localhost:4000'
 
+// =====================================================
+// FORMAT TELEMETRY READING
+// =====================================================
+
 function formatReading(reading) {
   const timestamp =
     reading.timestamp || reading.createdAt || new Date().toISOString()
 
+  const toNumberOrNull = (value) =>
+    value == null || value === '' ? null : Number(value)
+
   return {
-    id: reading._id || `${timestamp}-${reading.temperature}-${reading.pressure}`,
+    id:
+      reading._id ||
+      `${timestamp}-${reading.temperature}-${reading.pressure}-${reading.humidity}-${reading.vibration}-${reading.flowRate}`,
     timestamp,
     time: new Date(timestamp).toLocaleTimeString(),
-    temperature: Number(reading.temperature),
-    pressure: Number(reading.pressure),
+    temperature: toNumberOrNull(reading.temperature),
+    pressure: toNumberOrNull(reading.pressure),
+    humidity: toNumberOrNull(reading.humidity),
+    vibration: toNumberOrNull(reading.vibration),
+    flowRate: toNumberOrNull(reading.flowRate),
     status:
       reading.status ||
       (Number(reading.temperature) > 77 ? 'Warning' : 'Normal'),
@@ -31,6 +52,10 @@ function App() {
 
   const [temperature, setTemperature] = useState(null)
   const [pressure, setPressure] = useState(null)
+  const [humidity, setHumidity] = useState(null)
+  const [vibration, setVibration] = useState(null)
+  const [flowRate, setFlowRate] = useState(null)
+
   const [machineStatus, setMachineStatus] = useState('Waiting')
   const [connectionStatus, setConnectionStatus] = useState('Connecting...')
   const [history, setHistory] = useState([])
@@ -114,6 +139,9 @@ function App() {
 
         setTemperature(reading.temperature)
         setPressure(reading.pressure)
+        setHumidity(reading.humidity)
+        setVibration(reading.vibration)
+        setFlowRate(reading.flowRate)
         setMachineStatus(reading.status)
       }
     }
@@ -203,6 +231,9 @@ function App() {
 
             setTemperature(latestReading.temperature)
             setPressure(latestReading.pressure)
+            setHumidity(latestReading.humidity)
+            setVibration(latestReading.vibration)
+            setFlowRate(latestReading.flowRate)
             setMachineStatus(latestReading.status)
           }
         }
@@ -481,11 +512,61 @@ function App() {
     </article>
   )
 
+  // =====================================================
+  // SENSOR DISPLAY VALUES
+  // =====================================================
+
   const temperatureDisplay =
     temperature === null ? '--' : `${temperature}°C`
 
   const pressureDisplay =
     pressure === null ? '--' : `${pressure} bar`
+
+  const humidityDisplay =
+    humidity === null ? '--' : `${humidity}%`
+
+  const vibrationDisplay =
+    vibration === null ? '--' : String(vibration)
+
+  const flowRateDisplay =
+    flowRate === null ? '--' : String(flowRate)
+
+  // =====================================================
+  // SENSOR CHART CONFIGURATION
+  // =====================================================
+
+  const sensorCharts = [
+    {
+      title: 'Temperature',
+      dataKey: 'temperature',
+      unit: '°C',
+      stroke: '#e76f51',
+    },
+    {
+      title: 'Pressure',
+      dataKey: 'pressure',
+      unit: 'bar',
+      stroke: '#3b82f6',
+    },
+    {
+      title: 'Humidity',
+      dataKey: 'humidity',
+      unit: '%',
+      stroke: '#14b8a6',
+    },
+    {
+      title: 'Vibration',
+      dataKey: 'vibration',
+      unit: '',
+      stroke: '#8b5cf6',
+    },
+    {
+      title: 'Flow Rate',
+      dataKey: 'flowRate',
+      unit: '',
+      stroke: '#d97706',
+    },
+  ]
 
   // =====================================================
   // MAIN UI
@@ -708,6 +789,8 @@ function App() {
               </span>
             </div>
 
+            {/* SENSOR METRIC CARDS */}
+
             <section className="metrics">
               <MetricCard
                 title="Temperature"
@@ -722,47 +805,102 @@ function App() {
               />
 
               <MetricCard
+                title="Humidity"
+                value={humidityDisplay}
+                note="Humidity sensor"
+              />
+
+              <MetricCard
+                title="Vibration"
+                value={vibrationDisplay}
+                note="Vibration sensor"
+              />
+
+              <MetricCard
+                title="Flow Rate"
+                value={flowRateDisplay}
+                note="Flow rate sensor"
+              />
+
+              <MetricCard
                 title="Machine Status"
                 value={machineStatus}
                 note="Current operating condition"
               />
             </section>
 
-            <article className="panel full-panel">
-              <p className="eyebrow">SENSOR HISTORY</p>
-              <h3>Temperature Readings</h3>
+            {/* FIVE SENSOR CHARTS */}
 
-              {history.length === 0 ? (
-                <p className="empty-state">
-                  No telemetry readings found. Send a reading
-                  to the backend to see it here.
-                </p>
-              ) : (
-                <div className="telemetry-chart">
-                  {history.map(item => (
-                    <div className="chart-column" key={item.id}>
-                      <span>{item.temperature}°</span>
+            <section className="sensor-chart-grid">
+              {sensorCharts.map(chart => (
+                <article
+                  className="panel sensor-chart-card"
+                  key={chart.dataKey}
+                >
+                  <p className="eyebrow">LIVE SENSOR HISTORY</p>
+                  <h3>{chart.title} Readings</h3>
 
-                      <div className="chart-track">
-                        <div
-                          className="chart-bar"
-                          style={{
-                            height: `${
-                              Math.max(
-                                5,
-                                ((item.temperature - 65) / 20) * 100
-                              )
-                            }%`,
+                  {history.length === 0 ||
+                  !history.some(item => item[chart.dataKey] !== null) ? (
+                    <p className="empty-state">
+                      No {chart.title.toLowerCase()} readings available yet.
+                    </p>
+                  ) : (
+                    <div className="sensor-chart">
+                      <ResponsiveContainer width="100%" height={260}>
+                        <LineChart
+                          data={history}
+                          margin={{
+                            top: 10,
+                            right: 15,
+                            left: 0,
+                            bottom: 5,
                           }}
-                        />
-                      </div>
+                        >
+                          <CartesianGrid
+                            strokeDasharray="3 3"
+                            stroke="#e5e7eb"
+                          />
 
-                      <small>{item.time}</small>
+                          <XAxis
+                            dataKey="time"
+                            tick={{ fontSize: 11 }}
+                            minTickGap={25}
+                          />
+
+                          <YAxis
+                            tick={{ fontSize: 11 }}
+                            width={55}
+                          />
+
+                          <Tooltip
+                            formatter={(value) => [
+                              `${value}${chart.unit}`,
+                              chart.title,
+                            ]}
+                            labelFormatter={(label) => `Time: ${label}`}
+                          />
+
+                          <Line
+                            type="monotone"
+                            dataKey={chart.dataKey}
+                            name={chart.title}
+                            stroke={chart.stroke}
+                            strokeWidth={2.5}
+                            dot={false}
+                            activeDot={{ r: 5 }}
+                            connectNulls={false}
+                            isAnimationActive={false}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
                     </div>
-                  ))}
-                </div>
-              )}
-            </article>
+                  )}
+                </article>
+              ))}
+            </section>
+
+            {/* TELEMETRY DATA TABLE */}
 
             <article className="panel full-panel">
               <p className="eyebrow">LATEST READINGS</p>
@@ -775,6 +913,9 @@ function App() {
                       <th>Time</th>
                       <th>Temperature</th>
                       <th>Pressure</th>
+                      <th>Humidity</th>
+                      <th>Vibration</th>
+                      <th>Flow Rate</th>
                       <th>Status</th>
                     </tr>
                   </thead>
@@ -783,8 +924,31 @@ function App() {
                     {[...history].reverse().map(item => (
                       <tr key={item.id}>
                         <td>{item.time}</td>
-                        <td>{item.temperature}°C</td>
-                        <td>{item.pressure} bar</td>
+                        <td>
+                          {item.temperature === null
+                            ? '--'
+                            : `${item.temperature}°C`}
+                        </td>
+                        <td>
+                          {item.pressure === null
+                            ? '--'
+                            : `${item.pressure} bar`}
+                        </td>
+                        <td>
+                          {item.humidity === null
+                            ? '--'
+                            : `${item.humidity}%`}
+                        </td>
+                        <td>
+                          {item.vibration === null
+                            ? '--'
+                            : item.vibration}
+                        </td>
+                        <td>
+                          {item.flowRate === null
+                            ? '--'
+                            : item.flowRate}
+                        </td>
                         <td>{item.status}</td>
                       </tr>
                     ))}
