@@ -177,6 +177,26 @@ function App() {
 
     socket.on('alert:new', handleNewAlert)
 
+    // =====================================================
+    // WORKFLOW EXECUTION NOTIFICATIONS
+    // =====================================================
+
+    const handleWorkflowTriggered = (event) => {
+      setAlerts(previous => [
+        {
+          id: `workflow-${Date.now()}-${Math.random()}`,
+          message: `Workflow "${event.workflowName || 'Automation'}" triggered`,
+          type: 'info',
+          time: new Date(
+            event.timestamp || Date.now()
+          ).toLocaleTimeString(),
+        },
+        ...previous,
+      ])
+    }
+
+    socket.on('workflow:triggered', handleWorkflowTriggered)
+
     // Load saved telemetry from MongoDB
     const loadSavedReadings = async () => {
       try {
@@ -248,6 +268,7 @@ function App() {
     return () => {
       socket.off('telemetry:new', applyReading)
       socket.off('alert:new', handleNewAlert)
+      socket.off('workflow:triggered', handleWorkflowTriggered)
       socket.disconnect()
     }
   }, [])
@@ -362,7 +383,6 @@ function App() {
         )
       }
 
-      // Add the MongoDB-created rule to the frontend.
       setRules(previous => [
         ...previous,
         result.rule,
@@ -632,9 +652,7 @@ function App() {
           </div>
         </header>
 
-        {/* =========================================
-            OVERVIEW PAGE
-        ========================================= */}
+        {/* OVERVIEW PAGE */}
 
         {activePage === 'overview' && (
           <>
@@ -768,9 +786,7 @@ function App() {
           </>
         )}
 
-        {/* =========================================
-            TELEMETRY PAGE
-        ========================================= */}
+        {/* TELEMETRY PAGE */}
 
         {activePage === 'telemetry' && (
           <section className="page-section">
@@ -788,8 +804,6 @@ function App() {
                 ● LIVE MONGODB DATA
               </span>
             </div>
-
-            {/* SENSOR METRIC CARDS */}
 
             <section className="metrics">
               <MetricCard
@@ -828,8 +842,6 @@ function App() {
                 note="Current operating condition"
               />
             </section>
-
-            {/* FIVE SENSOR CHARTS */}
 
             <section className="sensor-chart-grid">
               {sensorCharts.map(chart => (
@@ -900,8 +912,6 @@ function App() {
               ))}
             </section>
 
-            {/* TELEMETRY DATA TABLE */}
-
             <article className="panel full-panel">
               <p className="eyebrow">LATEST READINGS</p>
               <h3>Telemetry Data Table</h3>
@@ -966,9 +976,7 @@ function App() {
           </section>
         )}
 
-        {/* =========================================
-            RULE BUILDER PAGE
-        ========================================= */}
+        {/* RULE BUILDER PAGE */}
 
         {activePage === 'rules' && (
           <section className="page-section">
@@ -987,8 +995,6 @@ function App() {
               </span>
             </div>
 
-            {/* VISUAL REACT FLOW BUILDER */}
-
             <article className="panel full-panel visual-builder-panel">
               <p className="eyebrow">VISUAL WORKFLOW</p>
               <h3>Build Your Rule Workflow</h3>
@@ -1000,8 +1006,6 @@ function App() {
 
               <RuleBuilder />
             </article>
-
-            {/* CREATE NEW RULE */}
 
             <article className="panel full-panel">
               <p className="eyebrow">CREATE AUTOMATION</p>
@@ -1102,8 +1106,6 @@ function App() {
               </form>
             </article>
 
-            {/* CONFIGURED RULES */}
-
             <article className="panel full-panel">
               <p className="eyebrow">CONFIGURATION</p>
               <h3>Configured Rules</h3>
@@ -1169,9 +1171,7 @@ function App() {
           </section>
         )}
 
-        {/* =========================================
-            ALERTS PAGE
-        ========================================= */}
+        {/* ALERTS PAGE */}
 
         {activePage === 'alerts' && (
           <section className="page-section">
