@@ -1,4 +1,3 @@
-
 import dns from "node:dns";
 
 dns.setServers(["8.8.8.8", "8.8.4.4"]);
@@ -24,6 +23,7 @@ const PORT = process.env.PORT || 4000;
 const TELEMETRY_COLLECTION = "iot_telemetry_ts";
 const RULES_COLLECTION = "automation_rules";
 const WORKFLOWS_COLLECTION = "automation_workflows";
+const EXECUTION_HISTORY_COLLECTION = "workflow_execution_history";
 
 mongoose.set("autoCreate", false);
 mongoose.set("autoIndex", false);
@@ -175,6 +175,57 @@ const AutomationWorkflow = mongoose.model(
 );
 
 // =====================================================
+// WORKFLOW EXECUTION HISTORY MODEL
+// =====================================================
+
+const executionHistorySchema = new mongoose.Schema(
+  {
+    workflowId: {
+      type: String,
+      required: true,
+    },
+    workflowName: {
+      type: String,
+      required: true,
+    },
+    sensor: {
+      type: String,
+      required: true,
+    },
+    evaluatedValue: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    action: {
+      type: String,
+      required: true,
+    },
+    status: {
+      type: String,
+      enum: ["Triggered"],
+      default: "Triggered",
+    },
+    triggeredAt: {
+      type: Date,
+      required: true,
+      default: Date.now,
+    },
+  },
+  {
+    versionKey: false,
+    collection: EXECUTION_HISTORY_COLLECTION,
+    autoCreate: false,
+    autoIndex: false,
+  }
+);
+
+const WorkflowExecutionHistory = mongoose.model(
+  "WorkflowExecutionHistory",
+  executionHistorySchema,
+  EXECUTION_HISTORY_COLLECTION
+);
+
+// =====================================================
 // SERIALIZATION
 // =====================================================
 
@@ -203,12 +254,22 @@ function serializeWorkflow(workflow) {
   };
 }
 
+function serializeExecutionHistory(record) {
+  return {
+    id: record._id.toString(),
+    workflowId: record.workflowId,
+    workflowName: record.workflowName,
+    sensor: record.sensor,
+    evaluatedValue: record.evaluatedValue,
+    action: record.action,
+    status: record.status,
+    triggeredAt: record.triggeredAt,
+  };
+}
+
 // =====================================================
 // AUTOMATION RULE CACHE
 // =====================================================
-
-// Rules are loaded once and kept in memory.
-// This avoids querying MongoDB for every telemetry request.
 
 let enabledRulesCache = [];
 
@@ -229,25 +290,51 @@ async function refreshEnabledRules() {
 const activeWorkflowRuntimes = new Map();
 
 function handleWorkflowAction(event) {
+  const triggeredAt = event.triggeredAt
+    ? new Date(event.triggeredAt)
+    : new Date();
+
+  const workflowEvent = {
+    ...event,
+    workflowId: String(event.workflowId || "unknown"),
+    workflowName: event.workflowName || "Unnamed workflow",
+    triggeredAt,
+  };
+
   console.log(
-    `Workflow triggered: ${event.workflowName} | ` +
-    `${event.sensor}: ${event.evaluatedValue}`
+    `Workflow triggered: ${workflowEvent.workflowName} | ` +
+    `${workflowEvent.sensor}: ${workflowEvent.evaluatedValue}`
   );
 
-  io.emit("workflow:triggered", event);
+  io.emit("workflow:triggered", workflowEvent);
+
+  WorkflowExecutionHistory.create({
+    workflowId: workflowEvent.workflowId,
+    workflowName: workflowEvent.workflowName,
+    sensor: workflowEvent.sensor || "Unknown",
+    evaluatedValue: workflowEvent.evaluatedValue ?? null,
+    action: workflowEvent.action || "Unknown",
+    status: "Triggered",
+    triggeredAt,
+  }).catch((error) => {
+    console.error(
+      "Could not save workflow execution history:",
+      error
+    );
+  });
 
   if (
-    event.action === "Generate Alert" ||
-    event.action === "Send Notification"
+    workflowEvent.action === "Generate Alert" ||
+    workflowEvent.action === "Send Notification"
   ) {
     io.emit("alert:new", {
       id: new mongoose.Types.ObjectId().toString(),
-      title: event.workflowName,
+      title: workflowEvent.workflowName,
       message:
-        `${event.sensor} condition matched. ` +
-        `Processed value: ${event.evaluatedValue}`,
+        `${workflowEvent.sensor} condition matched. ` +
+        `Processed value: ${workflowEvent.evaluatedValue}`,
       severity: "Warning",
-      timestamp: event.triggeredAt,
+      timestamp: triggeredAt,
     });
   }
 }
@@ -273,7 +360,11 @@ function activateWorkflow(workflow) {
       edges: workflow.edges,
     },
     {
-      onAction: handleWorkflowAction,
+      onAction: (event) => handleWorkflowAction({
+        ...event,
+        workflowId,
+        workflowName: event.workflowName || workflow.name,
+      }),
     }
   );
 
@@ -310,7 +401,6 @@ async function refreshWorkflowRuntimes() {
     `Workflow runtime ready: ${activatedCount}/${workflows.length} workflow(s) activated.`
   );
 }
-
 // =====================================================
 // DATABASE COLLECTIONS
 // =====================================================
@@ -351,6 +441,7 @@ async function setupDatabaseCollections() {
 
   await ensureCollection(RULES_COLLECTION);
   await ensureCollection(WORKFLOWS_COLLECTION);
+  await ensureCollection(EXECUTION_HISTORY_COLLECTION);
 
   const existingRuleCount =
     await AutomationRule.countDocuments();
@@ -543,7 +634,6 @@ app.delete("/api/rules/:id", async (req, res) => {
     });
   }
 });
-
 // =====================================================
 // VISUAL WORKFLOW APIs
 // =====================================================
@@ -668,6 +758,51 @@ app.delete("/api/workflows/:id", async (req, res) => {
 });
 
 // =====================================================
+// WORKFLOW EXECUTION HISTORY API
+// =====================================================
+
+app.get("/api/workflow-history", async (req, res) => {
+  try {
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+
+    const limit = Math.min(
+      Math.max(
+        Number.isFinite(parsedLimit) ? parsedLimit : 50,
+        1
+      ),
+      500
+    );
+
+    const filter = {};
+
+    if (req.query.workflowId) {
+      filter.workflowId = String(req.query.workflowId);
+    }
+
+    const history = await WorkflowExecutionHistory.find(filter)
+      .sort({ triggeredAt: -1 })
+      .limit(limit)
+      .lean();
+
+    res.json({
+      success: true,
+      count: history.length,
+      history: history.map(serializeExecutionHistory),
+    });
+  } catch (error) {
+    console.error(
+      "Error fetching workflow execution history:",
+      error
+    );
+
+    res.status(500).json({
+      success: false,
+      message: "Failed to fetch workflow execution history.",
+    });
+  }
+});
+
+// =====================================================
 // RULE EVALUATION
 // =====================================================
 
@@ -750,74 +885,64 @@ function evaluateAutomationRules(telemetry) {
 
   return triggeredRules;
 }
-
-// =====================================================
-// TELEMETRY VALIDATION AND PROCESSING
-// =====================================================
+// ============================================
+// TELEMETRY PROCESSING
+// ============================================
 
 function prepareTelemetry(body) {
-  const {
-    temperature,
-    pressure,
-    humidity,
-    vibration,
-    flowRate,
-    deviceId,
-    machineName,
-  } = body;
+  const sensorFields = [
+    "temperature",
+    "pressure",
+    "humidity",
+    "vibration",
+    "flowRate",
+  ];
 
-  const sensorInputs = {
-    temperature,
-    pressure,
-    humidity,
-    vibration,
-    flowRate,
-  };
-
-  const providedSensors = Object.entries(sensorInputs).filter(
-    ([, value]) =>
-      value !== undefined &&
-      value !== null &&
-      value !== ""
+  const hasSensorValue = sensorFields.some(
+    (field) => body[field] !== undefined && body[field] !== null
   );
 
-  if (providedSensors.length === 0) {
-    throw new Error("Provide at least one valid sensor reading.");
+  if (!hasSensorValue) {
+    throw new Error("At least one sensor value is required");
   }
 
-  for (const [field, value] of providedSensors) {
-    if (!Number.isFinite(Number(value))) {
-      throw new Error(
-        `The ${field} value must be a finite number.`
-      );
+  const telemetry = {
+    timestamp: body.timestamp ? new Date(body.timestamp) : new Date(),
+    metadata: {
+      deviceId: body.deviceId || "TURBINE-001",
+      machineName: body.machineName || "Turbine",
+    },
+    status: "Normal",
+  };
+
+  for (const field of sensorFields) {
+    if (body[field] !== undefined && body[field] !== null) {
+      const value = Number(body[field]);
+
+      if (!Number.isFinite(value)) {
+        throw new Error(`${field} must be a valid number`);
+      }
+
+      telemetry[field] = value;
     }
   }
 
-  return {
-    timestamp: new Date(),
-    metadata: {
-      deviceId: deviceId || "TURBINE-001",
-      machineName: machineName || "Turbine",
-    },
-    ...Object.fromEntries(
-      providedSensors.map(([field, value]) => [
-        field,
-        Number(value),
-      ])
-    ),
-    status: "Normal",
-  };
+  if (Number.isNaN(telemetry.timestamp.getTime())) {
+    throw new Error("Invalid timestamp");
+  }
+
+  return telemetry;
 }
 
 function processTelemetryRulesAndWorkflows(telemetry) {
   const triggeredRules = evaluateAutomationRules(telemetry);
 
-  for (const [workflowId, runtime] of activeWorkflowRuntimes) {
+  for (const [workflowId, runtime] of activeWorkflowRuntimes.entries()) {
     try {
       runtime.execute(telemetry);
     } catch (error) {
       console.error(
-        `Workflow ${workflowId} execution failed:`,
+        `Workflow execution failed (${workflowId}):`,
         error.message
       );
     }
@@ -829,186 +954,163 @@ function processTelemetryRulesAndWorkflows(telemetry) {
       rule.action === "Send Notification"
   );
 
-  telemetry.status = hasAlert ? "Warning" : "Normal";
+  if (hasAlert) {
+    telemetry.status = "Warning";
+  }
 
   return triggeredRules;
 }
 
-function serializeTelemetry(telemetry) {
+function serializeTelemetry(document) {
   return {
-    _id: telemetry._id,
-    timestamp: telemetry.timestamp,
-    metadata: telemetry.metadata,
-    temperature: telemetry.temperature,
-    pressure: telemetry.pressure,
-    humidity: telemetry.humidity,
-    vibration: telemetry.vibration,
-    flowRate: telemetry.flowRate,
-    status: telemetry.status,
+    id: document._id.toString(),
+    timestamp: document.timestamp,
+    deviceId: document.metadata?.deviceId,
+    machineName: document.metadata?.machineName,
+    temperature: document.temperature,
+    pressure: document.pressure,
+    humidity: document.humidity,
+    vibration: document.vibration,
+    flowRate: document.flowRate,
+    status: document.status,
   };
 }
 
-// =====================================================
-// SINGLE TELEMETRY INGESTION
-// =====================================================
+// ============================================
+// TELEMETRY APIs
+// ============================================
 
+// POST: Add one telemetry record
 app.post("/api/telemetry", async (req, res) => {
   try {
-    const telemetryData = prepareTelemetry(req.body);
+    const telemetry = prepareTelemetry(req.body);
 
     const triggeredRules =
-      processTelemetryRulesAndWorkflows(telemetryData);
+      processTelemetryRulesAndWorkflows(telemetry);
 
-    const savedTelemetry = await Telemetry.create(telemetryData);
+    const savedTelemetry = await Telemetry.create(telemetry);
 
-    const responseData = serializeTelemetry(savedTelemetry);
+    const result = serializeTelemetry(savedTelemetry);
 
-    io.emit("telemetry:new", responseData);
+    io.emit("telemetry:new", result);
 
     res.status(201).json({
       success: true,
-      message: "Telemetry saved successfully!",
-      data: responseData,
+      message: "Telemetry saved successfully",
+      telemetry: result,
       triggeredRules,
     });
   } catch (error) {
-    console.error("Telemetry ingestion error:", error);
+    console.error("Telemetry error:", error.message);
 
     res.status(400).json({
       success: false,
-      message: error.message || "Failed to process telemetry.",
+      message: error.message,
     });
   }
 });
 
-// =====================================================
-// BULK TELEMETRY INGESTION
-// =====================================================
-
-// Send an array of readings to save many records in one
-// MongoDB insertMany operation instead of one request per reading.
-
+// POST: Add multiple telemetry records
 app.post("/api/telemetry/bulk", async (req, res) => {
   try {
-    const records = req.body.records;
-
-    if (!Array.isArray(records) || records.length === 0) {
+    if (!Array.isArray(req.body) || req.body.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Provide a non-empty records array.",
+        message: "Request body must be a non-empty array",
       });
     }
 
-    if (records.length > 500) {
+    if (req.body.length > 500) {
       return res.status(400).json({
         success: false,
-        message: "A maximum of 500 records is allowed per batch.",
+        message: "Maximum 500 telemetry records allowed per request",
       });
     }
 
-    const telemetryRecords = records.map((record) =>
-      prepareTelemetry(record)
-    );
+    const telemetryRecords = req.body.map(prepareTelemetry);
+    const allTriggeredRules = [];
 
-    const triggeredRulesByRecord = telemetryRecords.map(
-      (telemetry) =>
-        processTelemetryRulesAndWorkflows(telemetry)
-    );
+    for (const telemetry of telemetryRecords) {
+      const triggeredRules =
+        processTelemetryRulesAndWorkflows(telemetry);
 
-    const savedRecords = await Telemetry.insertMany(
-      telemetryRecords,
-      { ordered: true }
-    );
-
-    const responseRecords = savedRecords.map(
-      serializeTelemetry
-    );
-
-    for (const responseData of responseRecords) {
-      io.emit("telemetry:new", responseData);
+      allTriggeredRules.push(...triggeredRules);
     }
+
+    const savedRecords = await Telemetry.insertMany(telemetryRecords);
+
+    const results = savedRecords.map(serializeTelemetry);
+
+    results.forEach((record) => {
+      io.emit("telemetry:new", record);
+    });
 
     res.status(201).json({
       success: true,
-      message: "Telemetry batch saved successfully!",
-      count: responseRecords.length,
-      data: responseRecords,
-      triggeredRules: triggeredRulesByRecord,
+      message: "Bulk telemetry saved successfully",
+      count: results.length,
+      telemetry: results,
+      triggeredRules: allTriggeredRules,
     });
   } catch (error) {
-    console.error("Bulk telemetry ingestion error:", error);
+    console.error("Bulk telemetry error:", error.message);
 
     res.status(400).json({
       success: false,
-      message: error.message || "Failed to process telemetry batch.",
+      message: error.message,
     });
   }
 });
 
-// =====================================================
-// GET TELEMETRY HISTORY
-// =====================================================
-
+// GET: Retrieve recent telemetry
 app.get("/api/telemetry", async (req, res) => {
   try {
-    const limit = Math.min(
-      Math.max(
-        Number.parseInt(req.query.limit, 10) || 50,
-        1
-      ),
-      500
-    );
+    const requestedLimit = Number(req.query.limit) || 50;
+    const limit = Math.min(Math.max(requestedLimit, 1), 500);
 
-    const telemetry = await Telemetry.find()
+    const records = await Telemetry.find()
       .sort({ timestamp: -1 })
       .limit(limit)
       .lean();
 
     res.json({
       success: true,
-      count: telemetry.length,
-      data: telemetry,
+      count: records.length,
+      telemetry: records.map(serializeTelemetry),
     });
   } catch (error) {
-    console.error("Error fetching telemetry:", error);
+    console.error("Fetch telemetry error:", error.message);
 
     res.status(500).json({
       success: false,
-      message: "Failed to fetch telemetry.",
+      message: "Failed to retrieve telemetry",
     });
   }
 });
 
-// =====================================================
-// START SERVER
-// =====================================================
+// ============================================
+// SERVER STARTUP
+// ============================================
 
 async function startServer() {
   try {
-    const mongoUri = process.env.MONGODB_URI;
-
-    if (!mongoUri) {
-      throw new Error(
-        "MONGODB_URI is missing from the server .env file."
-      );
+    if (!process.env.MONGODB_URI) {
+      throw new Error("MONGODB_URI is missing from the .env file");
     }
 
-    await mongoose.connect(mongoUri);
+    await mongoose.connect(process.env.MONGODB_URI);
 
-    console.log("MongoDB connected successfully!");
+    console.log("MongoDB connected successfully");
 
     await setupDatabaseCollections();
 
-    // Load rules into memory before accepting requests.
     await refreshEnabledRules();
 
-    // Load saved visual workflows.
     await refreshWorkflowRuntimes();
 
     httpServer.listen(PORT, () => {
-      console.log(
-        `NexusFlow server running at http://localhost:${PORT}`
-      );
+      console.log(`NexusFlow backend running on port ${PORT}`);
+      console.log(`Health check: http://127.0.0.1:${PORT}/api/health`);
     });
   } catch (error) {
     console.error("Failed to start NexusFlow server:", error);
