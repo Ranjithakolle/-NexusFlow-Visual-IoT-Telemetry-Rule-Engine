@@ -95,6 +95,10 @@ function App() {
   const [rules, setRules] = useState([])
   const [rulesLoading, setRulesLoading] = useState(true)
   const [ruleError, setRuleError] = useState('')
+// WORKFLOW EXECUTION HISTORY
+const [executionHistory, setExecutionHistory] = useState([])
+const [historyLoading, setHistoryLoading] = useState(true)
+const [historyError, setHistoryError] = useState('')
 
   // =====================================================
   // CREATE RULE FORM STATE
