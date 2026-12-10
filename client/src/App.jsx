@@ -590,10 +590,18 @@ const [historyError, setHistoryError] = useState('')
       unit: '',
       stroke: '#d97706',
     },
+    
   ]
+  // Return the newest available value for a sensor.
+    const getLatestReading = (dataKey) => {
+      return [...history]
+        .reverse()
+        .find(item => item[dataKey] !== null && item[dataKey] !== undefined)
+    }
 
   // =====================================================
   // MAIN UI
+      
   // =====================================================
 
   return (
@@ -855,7 +863,14 @@ const [historyError, setHistoryError] = useState('')
                 >
                   <p className="eyebrow">LIVE SENSOR HISTORY</p>
                   <h3>{chart.title} Readings</h3>
-
+                    <p className="panel-description">
+                      Latest reading:{' '}
+                      {getLatestReading(chart.dataKey)
+                        ? `${getLatestReading(chart.dataKey)[chart.dataKey]} ${chart.unit}`
+                        : '--'}
+                      {' · Updated: '}
+                      {getLatestReading(chart.dataKey)?.time || '--'}
+                    </p>
                   {history.length === 0 ||
                   !history.some(item => item[chart.dataKey] !== null) ? (
                     <p className="empty-state">
