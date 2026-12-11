@@ -95,10 +95,64 @@ function App() {
   const [rules, setRules] = useState([])
   const [rulesLoading, setRulesLoading] = useState(true)
   const [ruleError, setRuleError] = useState('')
-// WORKFLOW EXECUTION HISTORY
-const [executionHistory, setExecutionHistory] = useState([])
-const [historyLoading, setHistoryLoading] = useState(true)
-const [historyError, setHistoryError] = useState('')
+
+  // =====================================================
+  // WORKFLOW EXECUTION HISTORY
+  // =====================================================
+
+  const [executionHistory, setExecutionHistory] = useState([])
+  const [historyLoading, setHistoryLoading] = useState(true)
+  const [historyError, setHistoryError] = useState('')
+
+  const loadExecutionHistory = async () => {
+    try {
+      setHistoryLoading(true)
+      setHistoryError('')
+
+      const response = await fetch(
+        `${API_URL}/api/workflow-history?limit=100`
+      )
+
+      if (!response.ok) {
+        throw new Error('Failed to load workflow execution history')
+      }
+
+      const result = await response.json()
+
+      if (!result.success || !Array.isArray(result.history)) {
+        throw new Error(
+          result.message || 'Invalid workflow history response'
+        )
+      }
+
+      // Merge saved records with any live events received while loading.
+      setExecutionHistory(previous => {
+        const combined = [...result.history, ...previous]
+        const unique = new Map()
+
+        combined.forEach(item => {
+          const time = item.triggeredAt
+            ? new Date(item.triggeredAt).getTime()
+            : 0
+          const key = `${item.workflowId || item.workflowName || 'workflow'}-${time}`
+          unique.set(key, item)
+        })
+
+        return [...unique.values()]
+          .sort(
+            (a, b) =>
+              new Date(b.triggeredAt || 0).getTime() -
+              new Date(a.triggeredAt || 0).getTime()
+          )
+          .slice(0, 100)
+      })
+    } catch (error) {
+      console.error('Workflow history loading failed:', error)
+      setHistoryError(error.message || 'Could not load workflow history')
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
 
   // =====================================================
   // CREATE RULE FORM STATE
@@ -186,17 +240,43 @@ const [historyError, setHistoryError] = useState('')
     // =====================================================
 
     const handleWorkflowTriggered = (event) => {
+      const triggeredAt =
+        event.triggeredAt || event.timestamp || new Date().toISOString()
+
       setAlerts(previous => [
         {
           id: `workflow-${Date.now()}-${Math.random()}`,
           message: `Workflow "${event.workflowName || 'Automation'}" triggered`,
           type: 'info',
-          time: new Date(
-            event.timestamp || Date.now()
-          ).toLocaleTimeString(),
+          time: new Date(triggeredAt).toLocaleTimeString(),
         },
         ...previous,
       ])
+
+      // Show the live execution immediately; MongoDB stores the same event.
+      const liveExecution = {
+        id: `live-${event.workflowId || event.workflowName}-${new Date(triggeredAt).getTime()}`,
+        workflowId: event.workflowId,
+        workflowName: event.workflowName || 'Untitled Workflow',
+        sensor: event.sensor || 'Unknown',
+        evaluatedValue: event.evaluatedValue ?? null,
+        action: event.action || 'Unknown',
+        status: 'Triggered',
+        triggeredAt,
+      }
+
+      setExecutionHistory(previous => [
+        liveExecution,
+        ...previous.filter(item => {
+          const sameWorkflow =
+            (item.workflowId || item.workflowName) ===
+            (liveExecution.workflowId || liveExecution.workflowName)
+          const sameTime =
+            new Date(item.triggeredAt || 0).getTime() ===
+            new Date(triggeredAt).getTime()
+          return !(sameWorkflow && sameTime)
+        }),
+      ].slice(0, 100))
     }
 
     socket.on('workflow:triggered', handleWorkflowTriggered)
@@ -214,13 +294,13 @@ const [historyError, setHistoryError] = useState('')
 
         const result = await response.json()
 
-        if (!result.success || !Array.isArray(result.data)) {
+        if (!result.success || !Array.isArray(result.telemetry)) {
           throw new Error(
             result.message || 'Unexpected telemetry response'
           )
         }
 
-        const savedReadings = result.data
+        const savedReadings = result.telemetry
           .map(formatReading)
           .reverse()
 
@@ -242,7 +322,7 @@ const [historyError, setHistoryError] = useState('')
             .slice(-20)
         })
 
-        const latest = result.data[0]
+        const latest = result.telemetry[0]
 
         if (latest) {
           const latestReading = formatReading(latest)
@@ -321,6 +401,14 @@ const [historyError, setHistoryError] = useState('')
     }
 
     loadRules()
+  }, [])
+
+  // =====================================================
+  // LOAD WORKFLOW EXECUTION HISTORY
+  // =====================================================
+
+  useEffect(() => {
+    loadExecutionHistory()
   }, [])
 
   // =====================================================
@@ -715,6 +803,72 @@ const [historyError, setHistoryError] = useState('')
               />
             </section>
 
+            <article className="panel full-panel">
+              <div className="panel-heading">
+                <div>
+                  <p className="eyebrow">WORKFLOW MONITORING</p>
+                  <h3>Recent Execution History</h3>
+                </div>
+
+                <button
+                  className="secondary-btn"
+                  onClick={loadExecutionHistory}
+                  disabled={historyLoading}
+                >
+                  {historyLoading ? 'Refreshing...' : '↻ Refresh History'}
+                </button>
+              </div>
+
+              {historyError ? (
+                <p className="empty-state">
+                  Could not load workflow history: {historyError}
+                </p>
+              ) : historyLoading && executionHistory.length === 0 ? (
+                <p className="empty-state">
+                  Loading workflow execution history...
+                </p>
+              ) : executionHistory.length === 0 ? (
+                <p className="empty-state">
+                  No workflow executions recorded yet. Trigger a workflow to see its activity here.
+                </p>
+              ) : (
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Workflow</th>
+                        <th>Sensor</th>
+                        <th>Evaluated Value</th>
+                        <th>Action</th>
+                        <th>Status</th>
+                        <th>Triggered At</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {executionHistory.slice(0, 10).map((item, index) => (
+                        <tr key={item.id || `${item.workflowId}-${item.triggeredAt}-${index}`}>
+                          <td>{item.workflowName || 'Unnamed workflow'}</td>
+                          <td>{item.sensor || '--'}</td>
+                          <td>
+                            {item.evaluatedValue == null
+                              ? '--'
+                              : item.evaluatedValue}
+                          </td>
+                          <td>{item.action || '--'}</td>
+                          <td>{item.status || 'Unknown'}</td>
+                          <td>
+                            {item.triggeredAt
+                              ? new Date(item.triggeredAt).toLocaleString()
+                              : '--'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </article>
+
             <section className="content-grid">
 
               <article className="panel">
@@ -1056,6 +1210,9 @@ const [historyError, setHistoryError] = useState('')
                   >
                     <option>Temperature</option>
                     <option>Pressure</option>
+                    <option>Humidity</option>
+                    <option>Vibration</option>
+                    <option>Flow Rate</option>
                   </select>
                 </label>
 
